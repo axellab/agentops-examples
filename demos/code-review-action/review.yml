@@ -1,0 +1,61 @@
+# Code review agéntico — N0 (solo comenta)
+# Copiá este archivo a .github/workflows/review.yml y adaptá el paso "Run agent".
+name: agent-code-review
+
+on:
+  pull_request:
+    types: [opened, synchronize]
+
+permissions:
+  contents: read        # lee el código
+  pull-requests: write  # comenta el PR — y NADA más (guardrail: tools mínimos)
+
+concurrency:
+  group: review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true   # guardrail: una corrida por PR, sin colas infinitas
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10      # guardrail: budget de tiempo
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Get diff
+        id: diff
+        run: |
+          git diff origin/${{ github.base_ref }}...HEAD > pr.diff
+          LINES=$(wc -l < pr.diff)
+          echo "lines=$LINES" >> "$GITHUB_OUTPUT"
+
+      - name: Guardrail — PR demasiado grande
+        if: ${{ fromJSON(steps.diff.outputs.lines) > 3000 }}
+        run: |
+          gh pr comment ${{ github.event.pull_request.number }} \
+            --body "🤖 PR de ${{ steps.diff.outputs.lines }} líneas: demasiado grande para un review agéntico confiable. Partilo o pedí review humano."
+          exit 0
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Run agent
+        if: ${{ fromJSON(steps.diff.outputs.lines) <= 3000 }}
+        run: |
+          # Adaptá esta llamada a tu proveedor (Claude API, agente CLI, etc.).
+          # El prompt incluye: reglas del repo + diff + instrucción de auto-refutación.
+          # Salida esperada: review.md con hallazgos que sobrevivieron la verificación.
+          your-agent-cli run \
+            --prompt-file demos/code-review-action/review-prompt.md \
+            --context rules/reglas.md \
+            --context pr.diff \
+            --max-cost-usd 2 \
+            --output review.md
+        env:
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+
+      - name: Comment PR
+        if: ${{ fromJSON(steps.diff.outputs.lines) <= 3000 }}
+        run: gh pr comment ${{ github.event.pull_request.number }} --body-file review.md
+        env:
+          GH_TOKEN: ${{ github.token }}
